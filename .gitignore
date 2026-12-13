@@ -29,3 +29,7 @@ dist/
 # Operating system
 .DS_Store
 Thumbs.db
+
+# Local database
+data/
+*.db
