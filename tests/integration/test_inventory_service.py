@@ -108,6 +108,8 @@ def test_stock_operation_rejects_missing_product(tmp_path):
     with pytest.raises(ProductNotFoundError):
         service.stock_in(999, 5)
 
+    assert service.inventory_repository.get_all() == []
+
 
 @pytest.mark.parametrize("quantity", [0, -1, -5])
 def test_stock_operation_rejects_invalid_quantity(
@@ -123,7 +125,48 @@ def test_stock_operation_rejects_invalid_quantity(
         service.stock_in(product_id, quantity)
 
     product = products.get_by_id(product_id)
+    transactions = service.inventory_repository.get_by_product_id(
+        product_id
+    )
+
     assert product.stock == 10
+    assert transactions == []
+
+
+@pytest.mark.parametrize("quantity", [True, False])
+def test_stock_operation_rejects_boolean_quantity(
+    tmp_path,
+    quantity,
+):
+    products, service = create_test_service(tmp_path)
+    product_id = products.add(
+        Product("Keyboard", Decimal(100), 10)
+    )
+
+    with pytest.raises(TypeError):
+        service.stock_in(product_id, quantity)
+
+    product = products.get_by_id(product_id)
+
+    assert product.stock == 10
+    assert service.inventory_repository.get_by_product_id(product_id) == []
+
+
+def test_stock_out_can_remove_exact_available_stock(tmp_path):
+    products, service = create_test_service(tmp_path)
+    product_id = products.add(
+        Product("Keyboard", Decimal(100), 10)
+    )
+
+    transaction_id = service.stock_out(product_id, 10)
+
+    product = products.get_by_id(product_id)
+    transaction = service.inventory_repository.get_by_id(transaction_id)
+
+    assert product.stock == 0
+    assert transaction is not None
+    assert transaction.transaction_type == "OUT"
+    assert transaction.quantity == 10
 
 
 def test_stock_in_rolls_back_when_transaction_insert_fails(tmp_path):
@@ -132,8 +175,6 @@ def test_stock_in_rolls_back_when_transaction_insert_fails(tmp_path):
         Product("Keyboard", Decimal(100), 10)
     )
 
-    original_method = service.inventory_repository.add_with_connection
-
     def failing_insert(connection, transaction):
         raise sqlite3.IntegrityError("Simulated database failure")
 
@@ -141,8 +182,6 @@ def test_stock_in_rolls_back_when_transaction_insert_fails(tmp_path):
 
     with pytest.raises(sqlite3.IntegrityError):
         service.stock_in(product_id, 5)
-
-    service.inventory_repository.add_with_connection = original_method
 
     product = products.get_by_id(product_id)
     transactions = service.inventory_repository.get_by_product_id(
