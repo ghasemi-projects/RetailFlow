@@ -9,6 +9,8 @@ from retailflow.database.schema import create_tables
 from retailflow.exceptions import (
     CustomerNotFoundError,
     InsufficientStockError,
+    OrderCannotBeCancelledError,
+    OrderNotFoundError,
     ProductNotFoundError,
 )
 from retailflow.models.customer import Customer
@@ -437,3 +439,322 @@ def test_create_order_rejects_empty_order(
 
     with pytest.raises(ValueError):
         service.create_order(order)
+
+
+def test_cancel_order_restores_stock_and_updates_status(
+    service,
+    repositories,
+    sample_data,
+):
+    customer_id, keyboard_id, mouse_id = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=3,
+            ),
+            OrderItem(
+                product_id=mouse_id,
+                product_name="Mouse",
+                unit_price=Decimal(50),
+                quantity=2,
+            ),
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    service.cancel_order(order_id)
+
+    saved_order = repositories["orders"].get_by_id(order_id)
+
+    assert saved_order is not None
+    assert saved_order.status == "CANCELLED"
+
+    keyboard = repositories["products"].get_by_id(keyboard_id)
+    mouse = repositories["products"].get_by_id(mouse_id)
+
+    assert keyboard.stock == 10
+    assert mouse.stock == 5
+
+
+def test_cancel_order_records_inventory_in_transactions(
+    service,
+    repositories,
+    sample_data,
+):
+    customer_id, keyboard_id, mouse_id = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=3,
+            ),
+            OrderItem(
+                product_id=mouse_id,
+                product_name="Mouse",
+                unit_price=Decimal(50),
+                quantity=2,
+            ),
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    service.cancel_order(order_id)
+
+    keyboard_transactions = (
+        repositories["inventory"].get_by_product_id(keyboard_id)
+    )
+    mouse_transactions = (
+        repositories["inventory"].get_by_product_id(mouse_id)
+    )
+
+    assert len(keyboard_transactions) == 2
+    assert len(mouse_transactions) == 2
+
+    assert keyboard_transactions[0].transaction_type == "OUT"
+    assert keyboard_transactions[1].transaction_type == "IN"
+    assert keyboard_transactions[1].quantity == 3
+    assert keyboard_transactions[1].note == (
+        f"Cancellation of order #{order_id}"
+    )
+
+    assert mouse_transactions[0].transaction_type == "OUT"
+    assert mouse_transactions[1].transaction_type == "IN"
+    assert mouse_transactions[1].quantity == 2
+    assert mouse_transactions[1].note == (
+        f"Cancellation of order #{order_id}"
+    )
+
+
+def test_cancel_order_restores_total_quantity_of_duplicate_products(
+    service,
+    repositories,
+    sample_data,
+):
+    customer_id, keyboard_id, _ = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=2,
+            ),
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=3,
+            ),
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    service.cancel_order(order_id)
+
+    keyboard = repositories["products"].get_by_id(keyboard_id)
+
+    assert keyboard.stock == 10
+
+    transactions = (
+        repositories["inventory"].get_by_product_id(keyboard_id)
+    )
+
+    assert len(transactions) == 2
+    assert transactions[1].transaction_type == "IN"
+    assert transactions[1].quantity == 5
+
+
+def test_cancel_order_rejects_missing_order(
+    service,
+):
+    with pytest.raises(OrderNotFoundError):
+        service.cancel_order(999)
+
+
+def test_cancel_order_rejects_already_cancelled_order(
+    service,
+    repositories,
+    sample_data,
+):
+    customer_id, keyboard_id, _ = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=2,
+            )
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    service.cancel_order(order_id)
+
+    with pytest.raises(OrderCannotBeCancelledError):
+        service.cancel_order(order_id)
+
+    keyboard = repositories["products"].get_by_id(keyboard_id)
+
+    assert keyboard.stock == 10
+
+    transactions = (
+        repositories["inventory"].get_by_product_id(keyboard_id)
+    )
+
+    assert len(transactions) == 2
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["SHIPPED", "DELIVERED"],
+)
+def test_cancel_order_rejects_non_cancellable_statuses(
+    service,
+    repositories,
+    sample_data,
+    database_path,
+    status,
+):
+    customer_id, keyboard_id, _ = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=2,
+            )
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    connection = get_connection(database_path)
+
+    try:
+        connection.execute(
+            """
+            UPDATE orders
+            SET status = ?
+            WHERE id = ?
+            """,
+            (status, order_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(OrderCannotBeCancelledError):
+        service.cancel_order(order_id)
+
+    saved_order = repositories["orders"].get_by_id(order_id)
+
+    assert saved_order is not None
+    assert saved_order.status == status
+
+    keyboard = repositories["products"].get_by_id(keyboard_id)
+
+    assert keyboard.stock == 8
+
+    transactions = (
+        repositories["inventory"].get_by_product_id(keyboard_id)
+    )
+
+    assert len(transactions) == 1
+
+
+def test_cancel_order_rolls_back_if_inventory_transaction_fails(
+    service,
+    repositories,
+    sample_data,
+    database_path,
+):
+    customer_id, keyboard_id, mouse_id = sample_data
+
+    order = Order(
+        customer_id=customer_id,
+        items=[
+            OrderItem(
+                product_id=keyboard_id,
+                product_name="Keyboard",
+                unit_price=Decimal(100),
+                quantity=2,
+            ),
+            OrderItem(
+                product_id=mouse_id,
+                product_name="Mouse",
+                unit_price=Decimal(50),
+                quantity=1,
+            ),
+        ],
+    )
+
+    order_id = service.create_order(order)
+
+    connection = get_connection(database_path)
+
+    try:
+        connection.execute(
+            f"""
+            CREATE TRIGGER reject_mouse_in_transaction
+            BEFORE INSERT ON inventory_transactions
+            WHEN NEW.product_id = {mouse_id}
+                AND NEW.transaction_type = 'IN'
+            BEGIN
+                SELECT RAISE(
+                    ABORT,
+                    'Inventory transaction rejected'
+                );
+            END;
+            """
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        service.cancel_order(order_id)
+
+    saved_order = repositories["orders"].get_by_id(order_id)
+
+    assert saved_order is not None
+    assert saved_order.status == "PENDING"
+
+    keyboard = repositories["products"].get_by_id(keyboard_id)
+    mouse = repositories["products"].get_by_id(mouse_id)
+
+    assert keyboard.stock == 8
+    assert mouse.stock == 4
+
+    keyboard_transactions = (
+        repositories["inventory"].get_by_product_id(keyboard_id)
+    )
+    mouse_transactions = (
+        repositories["inventory"].get_by_product_id(mouse_id)
+    )
+
+    assert len(keyboard_transactions) == 1
+    assert len(mouse_transactions) == 1
+
+    assert keyboard_transactions[0].transaction_type == "OUT"
+    assert mouse_transactions[0].transaction_type == "OUT"

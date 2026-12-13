@@ -1,10 +1,13 @@
 
 from decimal import Decimal
+from typing import ClassVar
 
 from retailflow.database.connection import DATABASE_PATH, get_connection
 from retailflow.exceptions import (
     CustomerNotFoundError,
     InsufficientStockError,
+    OrderCannotBeCancelledError,
+    OrderNotFoundError,
     ProductNotFoundError,
 )
 from retailflow.models.inventory_transaction import InventoryTransaction
@@ -15,7 +18,12 @@ from retailflow.repositories.order_repository import OrderRepository
 
 
 class OrderService:
-    """Handle order creation and inventory business rules."""
+    """Handle order creation, cancellation, and inventory rules."""
+
+    CANCELLABLE_STATUSES: ClassVar[set[str]] = {
+        "PENDING",
+        "CONFIRMED",
+    }
 
     def __init__(
         self,
@@ -162,6 +170,113 @@ class OrderService:
 
             connection.commit()
             return order_id
+
+        except Exception:
+            connection.rollback()
+            raise
+
+        finally:
+            connection.close()
+
+    def cancel_order(self, order_id: int) -> None:
+        """Cancel an eligible order and restore its inventory atomically."""
+        if isinstance(order_id, bool) or not isinstance(order_id, int):
+            raise TypeError("Order ID must be an integer.")
+
+        if order_id <= 0:
+            raise ValueError("Order ID must be positive.")
+
+        connection = get_connection(self.database_path)
+
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+
+            order_row = connection.execute(
+                """
+                SELECT id, status
+                FROM orders
+                WHERE id = ?
+                """,
+                (order_id,),
+            ).fetchone()
+
+            if order_row is None:
+                raise OrderNotFoundError(
+                    f"Order with ID {order_id} was not found."
+                )
+
+            current_status = order_row["status"]
+
+            if current_status not in self.CANCELLABLE_STATUSES:
+                raise OrderCannotBeCancelledError(
+                    f"Order #{order_id} cannot be cancelled "
+                    f"because its status is {current_status}."
+                )
+
+            order_items = connection.execute(
+                """
+                SELECT
+                    product_id,
+                    SUM(quantity) AS total_quantity
+                FROM order_items
+                WHERE order_id = ?
+                GROUP BY product_id
+                """,
+                (order_id,),
+            ).fetchall()
+
+            if not order_items:
+                raise OrderCannotBeCancelledError(
+                    f"Order #{order_id} has no items to restore."
+                )
+
+            for item in order_items:
+                product_id = item["product_id"]
+                quantity = item["total_quantity"]
+
+                current_stock = (
+                    self.inventory_repository.get_product_stock(
+                        connection,
+                        product_id,
+                    )
+                )
+
+                if current_stock is None:
+                    raise ProductNotFoundError(
+                        f"Product with ID {product_id} "
+                        "was not found."
+                    )
+
+                new_stock = current_stock + quantity
+
+                self.inventory_repository.update_product_stock(
+                    connection,
+                    product_id,
+                    new_stock,
+                )
+
+                transaction = InventoryTransaction(
+                    product_id=product_id,
+                    transaction_type="IN",
+                    quantity=quantity,
+                    note=f"Cancellation of order #{order_id}",
+                )
+
+                self.inventory_repository.add_with_connection(
+                    connection,
+                    transaction,
+                )
+
+            connection.execute(
+                """
+                UPDATE orders
+                SET status = 'CANCELLED'
+                WHERE id = ?
+                """,
+                (order_id,),
+            )
+
+            connection.commit()
 
         except Exception:
             connection.rollback()
