@@ -35,6 +35,21 @@ def create_tables(
                 phone TEXT NOT NULL,
                 address TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS inventory_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                transaction_type TEXT NOT NULL
+                    CHECK (transaction_type IN ('IN', 'OUT')),
+                quantity INTEGER NOT NULL
+                    CHECK (quantity > 0),
+                note TEXT,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+                FOREIGN KEY (product_id)
+                    REFERENCES products(id)
+                    ON DELETE RESTRICT
+            );
             """
         )
 
