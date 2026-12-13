@@ -23,52 +23,67 @@ class OrderRepository:
         connection = get_connection(self.database_path)
 
         try:
-            cursor = connection.execute(
-                """
-                INSERT INTO orders (customer_id, status, created_at)
-                VALUES (?, ?, ?)
-                """,
-                (
-                    order.customer_id,
-                    order.status,
-                    order.created_at.isoformat(sep=" "),
-                ),
+            connection.execute("BEGIN IMMEDIATE")
+
+            order_id = self.add_with_connection(
+                connection,
+                order,
             )
-
-            order_id = cursor.lastrowid
-
-            for item in order.items:
-                connection.execute(
-                    """
-                    INSERT INTO order_items (
-                        order_id,
-                        product_id,
-                        product_name,
-                        unit_price,
-                        quantity,
-                        discount_percentage
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        order_id,
-                        item.product_id,
-                        item.product_name,
-                        str(item.unit_price),
-                        item.quantity,
-                        str(item.discount_percentage),
-                    ),
-                )
 
             connection.commit()
             return order_id
 
-        except sqlite3.Error:
+        except Exception:
             connection.rollback()
             raise
 
         finally:
             connection.close()
+
+    @staticmethod
+    def add_with_connection(
+        connection: sqlite3.Connection,
+        order: Order,
+    ) -> int:
+        """Save an order using an existing database connection."""
+        cursor = connection.execute(
+            """
+            INSERT INTO orders (customer_id, status, created_at)
+            VALUES (?, ?, ?)
+            """,
+            (
+                order.customer_id,
+                order.status,
+                order.created_at.isoformat(sep=" "),
+            ),
+        )
+
+        order_id = cursor.lastrowid
+
+        for item in order.items:
+            connection.execute(
+                """
+                INSERT INTO order_items (
+                    order_id,
+                    product_id,
+                    product_name,
+                    unit_price,
+                    quantity,
+                    discount_percentage
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order_id,
+                    item.product_id,
+                    item.product_name,
+                    str(item.unit_price),
+                    item.quantity,
+                    str(item.discount_percentage),
+                ),
+            )
+
+        return order_id
 
     def get_by_id(self, order_id: int) -> Order | None:
         """Find an order by its database ID."""
