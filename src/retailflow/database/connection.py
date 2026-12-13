@@ -1,3 +1,4 @@
+
 import sqlite3
 from pathlib import Path
 
@@ -6,11 +7,15 @@ DATABASE_DIR = PROJECT_ROOT / "data"
 DATABASE_PATH = DATABASE_DIR / "retailflow.db"
 
 
-def get_connection() -> sqlite3.Connection:
-    DATABASE_DIR.mkdir(parents=True, exist_ok=True)
+def get_connection(
+    database_path: str | Path = DATABASE_PATH,
+) -> sqlite3.Connection:
+    database_path = Path(database_path)
 
-    connection = sqlite3.connect(DATABASE_PATH)
+    if database_path != Path(":memory:"):
+        database_path.parent.mkdir(parents=True, exist_ok=True)
 
+    connection = sqlite3.connect(database_path)
     connection.row_factory = sqlite3.Row
 
     return connection

@@ -1,11 +1,14 @@
+
 from retailflow.database.connection import get_connection
 from retailflow.database.schema import create_tables
 
 
-def test_create_tables():
-    create_tables()
+def test_create_tables(tmp_path):
+    database_path = tmp_path / "test_schema.db"
 
-    connection = get_connection()
+    create_tables(database_path)
+
+    connection = get_connection(database_path)
 
     try:
         tables = connection.execute(

@@ -1,11 +1,14 @@
 
 import sqlite3
+from pathlib import Path
 
-from retailflow.database.connection import get_connection
+from retailflow.database.connection import DATABASE_PATH, get_connection
 
 
-def create_tables() -> None:
-    connection = get_connection()
+def create_tables(
+    database_path: str | Path = DATABASE_PATH,
+) -> None:
+    connection = get_connection(database_path)
 
     try:
         connection.executescript(
