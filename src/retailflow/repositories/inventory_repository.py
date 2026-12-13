@@ -1,5 +1,6 @@
 
 import sqlite3
+from datetime import datetime
 
 from retailflow.database.connection import DATABASE_PATH, get_connection
 from retailflow.models.inventory_transaction import InventoryTransaction
@@ -12,30 +13,16 @@ class InventoryRepository:
         self.database_path = database_path
 
     def add(self, transaction: InventoryTransaction) -> int:
-        """Save an inventory transaction and return its database ID."""
+        """Save a transaction using a new database connection."""
         connection = get_connection(self.database_path)
 
         try:
-            cursor = connection.execute(
-                """
-                INSERT INTO inventory_transactions (
-                    product_id,
-                    transaction_type,
-                    quantity,
-                    note
-                )
-                VALUES (?, ?, ?, ?)
-                """,
-                (
-                    transaction.product_id,
-                    transaction.transaction_type,
-                    transaction.quantity,
-                    transaction.note,
-                ),
+            transaction_id = self.add_with_connection(
+                connection,
+                transaction,
             )
-
             connection.commit()
-            return cursor.lastrowid
+            return transaction_id
 
         except sqlite3.Error:
             connection.rollback()
@@ -44,23 +31,78 @@ class InventoryRepository:
         finally:
             connection.close()
 
+    @staticmethod
+    def add_with_connection(
+        connection: sqlite3.Connection,
+        transaction: InventoryTransaction,
+    ) -> int:
+        """Save a transaction using an existing database connection."""
+        cursor = connection.execute(
+            """
+            INSERT INTO inventory_transactions (
+                product_id,
+                transaction_type,
+                quantity,
+                note
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                transaction.product_id,
+                transaction.transaction_type,
+                transaction.quantity,
+                transaction.note,
+            ),
+        )
+
+        return cursor.lastrowid
+
+    @staticmethod
+    def get_product_stock(
+        connection: sqlite3.Connection,
+        product_id: int,
+    ) -> int | None:
+        """Return the current stock of a product."""
+        row = connection.execute(
+            "SELECT stock FROM products WHERE id = ?",
+            (product_id,),
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        return row["stock"]
+
+    @staticmethod
+    def update_product_stock(
+        connection: sqlite3.Connection,
+        product_id: int,
+        new_stock: int,
+    ) -> bool:
+        """Update product stock using an existing connection."""
+        cursor = connection.execute(
+            """
+            UPDATE products
+            SET stock = ?
+            WHERE id = ?
+            """,
+            (new_stock, product_id),
+        )
+
+        return cursor.rowcount > 0
+
     def get_by_id(
         self,
         transaction_id: int,
     ) -> InventoryTransaction | None:
-        """Find an inventory transaction by its ID."""
+        """Find a transaction by its ID."""
         connection = get_connection(self.database_path)
 
         try:
             row = connection.execute(
                 """
-                SELECT
-                    id,
-                    product_id,
-                    transaction_type,
-                    quantity,
-                    note,
-                    created_at
+                SELECT id, product_id, transaction_type,
+                       quantity, note, created_at
                 FROM inventory_transactions
                 WHERE id = ?
                 """,
@@ -79,19 +121,14 @@ class InventoryRepository:
         self,
         product_id: int,
     ) -> list[InventoryTransaction]:
-        """Return all inventory transactions for a product."""
+        """Return all transactions for a product."""
         connection = get_connection(self.database_path)
 
         try:
             rows = connection.execute(
                 """
-                SELECT
-                    id,
-                    product_id,
-                    transaction_type,
-                    quantity,
-                    note,
-                    created_at
+                SELECT id, product_id, transaction_type,
+                       quantity, note, created_at
                 FROM inventory_transactions
                 WHERE product_id = ?
                 ORDER BY id
@@ -111,13 +148,8 @@ class InventoryRepository:
         try:
             rows = connection.execute(
                 """
-                SELECT
-                    id,
-                    product_id,
-                    transaction_type,
-                    quantity,
-                    note,
-                    created_at
+                SELECT id, product_id, transaction_type,
+                       quantity, note, created_at
                 FROM inventory_transactions
                 ORDER BY id
                 """
@@ -132,9 +164,7 @@ class InventoryRepository:
     def _build_transaction(
         row: sqlite3.Row,
     ) -> InventoryTransaction:
-        """Convert a database row into an InventoryTransaction object."""
-        from datetime import datetime
-
+        """Convert a database row into an InventoryTransaction."""
         return InventoryTransaction(
             transaction_id=row["id"],
             product_id=row["product_id"],
