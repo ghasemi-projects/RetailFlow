@@ -1,0 +1,8 @@
+
+class OrderNotFoundError(Exception):
+    """Raised when an order cannot be found."""
+
+
+class OrderCannotBeCancelledError(Exception):
+    """Raised when an order is not eligible for cancellation."""
+

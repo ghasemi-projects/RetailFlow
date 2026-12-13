@@ -190,6 +190,32 @@ class OrderRepository:
             connection.close()
 
     @staticmethod
+    def update_status_with_connection(
+        connection: sqlite3.Connection,
+        order_id: int,
+        status: str,
+    ) -> bool:
+        """Update an order status using an existing connection."""
+        if not isinstance(status, str):
+            raise TypeError("Order status must be a string.")
+
+        status = status.strip().upper()
+
+        if status not in Order.VALID_STATUSES:
+            raise ValueError("Invalid order status.")
+
+        cursor = connection.execute(
+            """
+            UPDATE orders
+            SET status = ?
+            WHERE id = ?
+            """,
+            (status, order_id),
+        )
+
+        return cursor.rowcount > 0
+
+    @staticmethod
     def _get_by_id_with_connection(
         connection: sqlite3.Connection,
         order_id: int,
