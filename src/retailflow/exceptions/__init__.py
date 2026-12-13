@@ -5,6 +5,7 @@ from retailflow.exceptions.inventory import (
     ProductNotFoundError,
 )
 from retailflow.exceptions.order import (
+    InvalidOrderStatusTransitionError,
     OrderCannotBeCancelledError,
     OrderNotFoundError,
 )
@@ -12,6 +13,7 @@ from retailflow.exceptions.order import (
 __all__ = [
     "CustomerNotFoundError",
     "InsufficientStockError",
+    "InvalidOrderStatusTransitionError",
     "OrderCannotBeCancelledError",
     "OrderNotFoundError",
     "ProductNotFoundError",

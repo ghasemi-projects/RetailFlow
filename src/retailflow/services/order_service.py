@@ -6,6 +6,7 @@ from retailflow.database.connection import DATABASE_PATH, get_connection
 from retailflow.exceptions import (
     CustomerNotFoundError,
     InsufficientStockError,
+    InvalidOrderStatusTransitionError,
     OrderCannotBeCancelledError,
     OrderNotFoundError,
     ProductNotFoundError,
@@ -18,11 +19,17 @@ from retailflow.repositories.order_repository import OrderRepository
 
 
 class OrderService:
-    """Handle order creation, cancellation, and inventory rules."""
+    """Handle order creation, status changes, and cancellation."""
 
     CANCELLABLE_STATUSES: ClassVar[set[str]] = {
         "PENDING",
         "CONFIRMED",
+    }
+
+    VALID_STATUS_TRANSITIONS: ClassVar[dict[str, str]] = {
+        "PENDING": "CONFIRMED",
+        "CONFIRMED": "SHIPPED",
+        "SHIPPED": "DELIVERED",
     }
 
     def __init__(
@@ -178,6 +185,78 @@ class OrderService:
         finally:
             connection.close()
 
+    def update_order_status(
+        self,
+        order_id: int,
+        new_status: str,
+    ) -> None:
+        """Move an order to its next allowed status atomically."""
+        if isinstance(order_id, bool) or not isinstance(order_id, int):
+            raise TypeError("Order ID must be an integer.")
+
+        if order_id <= 0:
+            raise ValueError("Order ID must be positive.")
+
+        if not isinstance(new_status, str):
+            raise TypeError("Order status must be a string.")
+
+        new_status = new_status.strip().upper()
+
+        if new_status not in Order.VALID_STATUSES:
+            raise InvalidOrderStatusTransitionError(
+                f"Invalid order status: {new_status!r}."
+            )
+
+        connection = get_connection(self.database_path)
+
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+
+            order_row = connection.execute(
+                """
+                SELECT status
+                FROM orders
+                WHERE id = ?
+                """,
+                (order_id,),
+            ).fetchone()
+
+            if order_row is None:
+                raise OrderNotFoundError(
+                    f"Order with ID {order_id} was not found."
+                )
+
+            current_status = order_row["status"]
+            expected_status = self.VALID_STATUS_TRANSITIONS.get(
+                current_status
+            )
+
+            if expected_status != new_status:
+                raise InvalidOrderStatusTransitionError(
+                    f"Cannot change order #{order_id} "
+                    f"from {current_status} to {new_status}."
+                )
+
+            updated = self.order_repository.update_status_with_connection(
+                connection,
+                order_id,
+                new_status,
+            )
+
+            if not updated:
+                raise OrderNotFoundError(
+                    f"Order with ID {order_id} was not found."
+                )
+
+            connection.commit()
+
+        except Exception:
+            connection.rollback()
+            raise
+
+        finally:
+            connection.close()
+
     def cancel_order(self, order_id: int) -> None:
         """Cancel an eligible order and restore its inventory atomically."""
         if isinstance(order_id, bool) or not isinstance(order_id, int):
@@ -267,13 +346,10 @@ class OrderService:
                     transaction,
                 )
 
-            connection.execute(
-                """
-                UPDATE orders
-                SET status = 'CANCELLED'
-                WHERE id = ?
-                """,
-                (order_id,),
+            self.order_repository.update_status_with_connection(
+                connection,
+                order_id,
+                "CANCELLED",
             )
 
             connection.commit()
