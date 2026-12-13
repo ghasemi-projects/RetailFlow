@@ -102,7 +102,7 @@ Database transactions are used for critical operations, including inventory upda
 ### 1. Clone the repository
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/ghasemi-projects/RetailFlow.git
 cd RetailFlow
 ```
 
